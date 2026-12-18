@@ -821,6 +821,7 @@ function App() {
   const [editingCatWeight, setEditingCatWeight] = useState('1.0');
   const [showPieDetails, setShowPieDetails] = useState(false);
   const [copiedProportion, setCopiedProportion] = useState(false);
+  const [copiedImmediate, setCopiedImmediate] = useState(false);
 
   // Fetch countdown timers from SQLite with Offline Fallback
   const fetchCountdownTimers = useCallback(async () => {
@@ -2368,6 +2369,59 @@ function App() {
     }).catch(() => {});
   }, [pieData, dateRange, dateRangeLabel]);
 
+  // Copy all Immediate Action items (Remaining & Completed)
+  const handleCopyImmediateActions = useCallback(() => {
+    const allItems = timersRef.current || [];
+    if (allItems.length === 0) return;
+
+    const now = new Date();
+    const dateStr = formatLocalDate(now);
+    const timeStr = now.toLocaleTimeString(undefined, {
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+
+    const remainingItems = allItems.filter(t => !t.isCompleted);
+    const completedItems = allItems.filter(t => t.isCompleted);
+
+    const formatItemLine = (t, prefix) => {
+      const catName = categories.find(c => String(c.id) === String(t.categoryId))?.name || 'Uncategorized';
+      const wt = `${Number(t.weight ?? 1.0).toFixed(1)}x`;
+      const spent = `${formatTotalTime(t.totalMinutesSpent || 0)} spent`;
+
+      if (t.mode === 'stopwatch') {
+        return `${prefix} ${t.title} | ${catName} (${wt}) | Stopwatch | ${spent}`;
+      }
+
+      const limitMins = Math.round((t.totalSeconds || 0) / 60);
+      if (t.isCompleted) {
+        return `${prefix} ${t.title} | ${catName} (${wt}) | Countdown (Limit: ${limitMins}m) | ${spent}`;
+      }
+
+      const liveRem = t.isRunning && t.endTime
+        ? Math.max(0, Math.ceil((t.endTime - now.getTime()) / 1000))
+        : (t.remainingSeconds ?? 0);
+      return `${prefix} ${t.title} | ${catName} (${wt}) | Countdown: ${formatTimer(liveRem)} left (Limit: ${limitMins}m) | ${spent}`;
+    };
+
+    const lines = [
+      `Immediate Action Queue`,
+      `Date: ${dateStr} • ${timeStr}`,
+      `Remaining: ${remainingItems.length} | Completed: ${completedItems.length}`,
+      '',
+      '[Remaining]',
+      ...(remainingItems.length > 0 ? remainingItems.map(t => formatItemLine(t, '•')) : ['(None)']),
+      '',
+      '[Completed]',
+      ...(completedItems.length > 0 ? completedItems.map(t => formatItemLine(t, '✓')) : ['(None)'])
+    ];
+
+    navigator.clipboard.writeText(lines.join('\n')).then(() => {
+      setCopiedImmediate(true);
+      setTimeout(() => setCopiedImmediate(false), 2000);
+    }).catch(() => {});
+  }, [categories]);
+
   const barData = useMemo(() => {
     const dateMap = {};
     let cursor = dateRange.startDate;
@@ -3683,9 +3737,25 @@ function App() {
                     <h3 className="text-base font-bold text-gray-800">Your Immediate Action Queue</h3>
                     <p className="text-xs text-gray-400">Spacebar to Pause/Resume • Drag (⋮⋮) to reorder • Stop & Log anytime</p>
                   </div>
-                  <span className="text-xs font-bold bg-amber-50 text-amber-700 px-3 py-1 rounded-full border border-amber-200">
-                    {countdownTimers.filter(t => !t.isCompleted).length} Active
-                  </span>
+                  <div className="flex items-center space-x-2">
+                    {countdownTimers.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleCopyImmediateActions}
+                        className="p-1.5 rounded-xl border border-gray-200 bg-white hover:bg-gray-50 text-gray-600 hover:text-gray-900 transition-all cursor-pointer shadow-2xs"
+                        title="Copy all remaining & completed actions"
+                      >
+                        {copiedImmediate ? (
+                          <Check className="w-4 h-4 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-4 h-4 text-gray-500" />
+                        )}
+                      </button>
+                    )}
+                    <span className="text-xs font-bold bg-amber-50 text-amber-700 px-3 py-1 rounded-full border border-amber-200">
+                      {countdownTimers.filter(t => !t.isCompleted).length} Active
+                    </span>
+                  </div>
                 </div>
 
                 {immediateNotice && (

@@ -332,8 +332,8 @@ function CountdownCardItem({
   const fullLimitMins = Math.max(1, Math.round(timer.totalSeconds / 60));
 
   const catObj = categories.find(c => String(c.id) === String(timer.categoryId));
-  const catName = catObj?.name || 'Uncategorized';
-  const catColor = catObj?.color_code || '#94a3b8';
+  const catName = catObj?.name || timer.categoryName || 'Uncategorized';
+  const catColor = catObj?.color_code || timer.categoryColor || '#94a3b8';
 
   return (
     <div
@@ -848,6 +848,8 @@ function App() {
               title: t.title,
               mode: isStopwatchItem ? 'stopwatch' : 'countdown',
               categoryId: t.category_id ?? local?.categoryId ?? null,
+              categoryName: t.category_name ?? local?.categoryName ?? null,
+              categoryColor: t.category_color ?? local?.categoryColor ?? null,
               weight: t.weight !== undefined && t.weight !== null ? Number(t.weight) : (local?.weight ?? 1.0),
               totalSeconds: isStopwatchItem ? 0 : t.total_seconds,
               remainingSeconds: rem,
@@ -1462,6 +1464,7 @@ function App() {
 
   // DATA FETCHING
   const formDefaultsInitRef = useRef(false);
+  const fetchRetryRef = useRef(0);
   const fetchAllData = useCallback(async (signal) => {
     try {
       const [catRes, logsRes, tasksRes, anaRes, last7DaysLogs, oldestLogRes, skippedDaysRes] = await Promise.all([
@@ -1523,10 +1526,18 @@ function App() {
       }
       setSkippedDays(savedSkippedDays);
       setMissingDays(missing.reverse());
+      fetchRetryRef.current = 0;
 
     } catch (err) {
       if (err.name === 'AbortError') return;
       console.error("Error loading application data:", err);
+      if (signal && !signal.aborted && fetchRetryRef.current < 3) {
+        fetchRetryRef.current += 1;
+        const retryTimer = setTimeout(() => {
+          if (!signal.aborted) fetchAllData(signal);
+        }, 1500);
+        signal.addEventListener('abort', () => clearTimeout(retryTimer), { once: true });
+      }
     }
   }, [dateRange.endDate, dateRange.startDate]);
 
@@ -2421,6 +2432,21 @@ function App() {
       setTimeout(() => setCopiedImmediate(false), 2000);
     }).catch(() => {});
   }, [categories]);
+
+  // Immediate Action summary totals (strictly logged/committed minutes — no live ticking)
+  const immediateStats = useMemo(() => {
+    let remainingMins = 0;
+    let completedMins = 0;
+
+    countdownTimers.forEach(t => {
+      completedMins += Number(t.totalMinutesSpent || 0);
+      if (!t.isCompleted && t.mode !== 'stopwatch') {
+        remainingMins += Math.round((t.totalSeconds || 0) / 60);
+      }
+    });
+
+    return { remainingMins, completedMins };
+  }, [countdownTimers]);
 
   const barData = useMemo(() => {
     const dateMap = {};
@@ -3757,6 +3783,25 @@ function App() {
                     </span>
                   </div>
                 </div>
+
+                {countdownTimers.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span
+                      className="inline-flex items-center space-x-1.5 bg-amber-50 text-amber-700 border border-amber-200 px-3 py-1 rounded-lg font-semibold"
+                      title={`Remaining countdown limits (${formatTotalTime(immediateStats.remainingMins)})`}
+                    >
+                      <Timer className="w-3.5 h-3.5" />
+                      <span>Work Remaining: <strong className="font-mono font-bold">{immediateStats.remainingMins} min</strong></span>
+                    </span>
+                    <span
+                      className="inline-flex items-center space-x-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-1 rounded-lg font-semibold"
+                      title={`Total logged time (${formatTotalTime(immediateStats.completedMins)})`}
+                    >
+                      <CheckCircle className="w-3.5 h-3.5" />
+                      <span>Work Completed: <strong className="font-mono font-bold">{immediateStats.completedMins} min</strong></span>
+                    </span>
+                  </div>
+                )}
 
                 {immediateNotice && (
                   <div className="bg-blue-50 border border-blue-200 text-blue-700 text-xs font-semibold px-4 py-2.5 rounded-xl">

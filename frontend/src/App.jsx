@@ -299,6 +299,7 @@ function CountdownCardItem({
   onToggleComplete,
   onToggleTimer,
   onStopAndLog,
+  onManualLogCountdown,
   onRequestReset,
   onStopAlarm,
   onDelete,
@@ -671,6 +672,16 @@ function CountdownCardItem({
                 >
                   <CheckCircle className="w-3.5 h-3.5" />
                   <span>Stop & Log</span>
+                </button>
+              )}
+
+              {!timer.isCompleted && (
+                <button
+                  onClick={() => onManualLogCountdown(currentRem)}
+                  className="bg-gray-100 hover:bg-gray-200 text-gray-700 py-2 px-3 rounded-xl text-xs font-semibold transition-all cursor-pointer"
+                  title="Manually log minutes (subtracts from timer limit)"
+                >
+                  Log
                 </button>
               )}
 
@@ -2165,11 +2176,51 @@ function App() {
     });
   }, [activeCategories]);
 
-  // Confirm & Log Immediate Action Countdown Session
+  // Open Manual Log Minutes modal for a Countdown timer (subtracts logged minutes from total limit)
+  const openManualLogCountdown = useCallback((timer, currentRemSnapshot) => {
+    const oldTotalMinutes = Math.round((timer.totalSeconds || 0) / 60);
+    if (oldTotalMinutes <= 0) return;
+
+    const remaining = Number.isFinite(currentRemSnapshot) ? currentRemSnapshot : timer.remainingSeconds;
+    if (timer.isRunning) {
+      setCountdownTimers(prev =>
+        prev.map(t => t.id === timer.id ? {
+          ...t,
+          remainingSeconds: remaining,
+          endTime: null,
+          isRunning: false,
+          isRinging: false
+        } : t)
+      );
+    }
+
+    const fallbackCatId = activeCategories[0]?.id ? String(activeCategories[0].id) : '';
+    const catIdStr = timer.categoryId ? String(timer.categoryId) : fallbackCatId;
+
+    setCountdownLogModal({
+      timerId: timer.id,
+      title: timer.title,
+      categoryId: catIdStr,
+      weight: String(timer.weight ?? 1.0),
+      loggedMinutes: '',
+      oldTotalMinutes,
+      newTotalMinutes: oldTotalMinutes,
+      isFinishAll: false,
+      isManual: true
+    });
+  }, [activeCategories]);
+
+  // Confirm & Log Immediate Action Countdown Session (supports Stop & Log + Manual Log)
   const handleConfirmCountdownLog = useCallback(async () => {
     if (!countdownLogModal) return;
     const catIdNum = Number(countdownLogModal.categoryId);
     const weightNum = Number(countdownLogModal.weight);
+    const loggedMins = Number(countdownLogModal.loggedMinutes);
+
+    if (!Number.isInteger(loggedMins) || loggedMins <= 0 || loggedMins > countdownLogModal.oldTotalMinutes) {
+      alert(`Please enter a whole number of minutes between 1 and ${countdownLogModal.oldTotalMinutes}.`);
+      return;
+    }
     if (!Number.isInteger(catIdNum) || catIdNum <= 0) {
       alert('Please select a category.');
       return;
@@ -2179,6 +2230,8 @@ function App() {
       return;
     }
 
+    const computedNewTotalMins = Math.max(0, countdownLogModal.oldTotalMinutes - loggedMins);
+
     try {
       const logRes = await fetch('http://localhost:5000/api/logs', {
         method: 'POST',
@@ -2187,7 +2240,7 @@ function App() {
           category_id: catIdNum,
           task_id: null,
           immediate_id: countdownLogModal.timerId,
-          duration_minutes: countdownLogModal.loggedMinutes,
+          duration_minutes: loggedMins,
           date: formatLocalDate(new Date()),
           notes: countdownLogModal.title,
           weight: weightNum
@@ -2197,15 +2250,15 @@ function App() {
 
       const targetTimer = countdownTimers.find(t => t.id === countdownLogModal.timerId);
       if (targetTimer) {
-        const isDone = countdownLogModal.newTotalMinutes <= 0;
-        const newTotalSecs = isDone ? 0 : countdownLogModal.newTotalMinutes * 60;
+        const isDone = computedNewTotalMins <= 0;
+        const newTotalSecs = isDone ? 0 : computedNewTotalMins * 60;
         const updatedTimer = {
           ...targetTimer,
           categoryId: catIdNum,
           weight: weightNum,
           totalSeconds: isDone ? targetTimer.totalSeconds : newTotalSecs,
           remainingSeconds: newTotalSecs,
-          totalMinutesSpent: (targetTimer.totalMinutesSpent || 0) + countdownLogModal.loggedMinutes,
+          totalMinutesSpent: (targetTimer.totalMinutesSpent || 0) + loggedMins,
           isCompleted: isDone,
           isRunning: false,
           isRinging: false,
@@ -3849,6 +3902,7 @@ function App() {
                                     onToggleComplete={() => toggleCountdownComplete(timer.id)}
                                     onToggleTimer={() => toggleCountdownTimer(timer.id)}
                                     onStopAndLog={(currentRem) => stopAndLogCountdown(timer, currentRem)}
+                                    onManualLogCountdown={(currentRem) => openManualLogCountdown(timer, currentRem)}
                                     onRequestReset={() => requestResetCountdown(timer)}
                                     onStopAlarm={() => stopCountdownAlarm(timer.id)}
                                     onDelete={() => deleteCountdownTimer(timer.id)}
@@ -4224,17 +4278,48 @@ function App() {
                 <CheckCircle className="w-5 h-5 text-blue-600" />
               </div>
               <div>
-                <h4 className="text-base font-bold text-gray-800">Stop & Log Time</h4>
+                <h4 className="text-base font-bold text-gray-800">
+                  {countdownLogModal.isManual ? 'Log Minutes' : 'Stop & Log Time'}
+                </h4>
                 <p className="text-xs text-gray-400 truncate max-w-[230px]">{countdownLogModal.title}</p>
               </div>
             </div>
 
             <div className="bg-gray-50 rounded-xl p-3 border border-gray-100 space-y-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-gray-500 font-semibold">Time to Log:</span>
-                <span className="font-mono font-extrabold text-sm text-emerald-600">
-                  {countdownLogModal.loggedMinutes} minutes
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-gray-500 font-semibold">
+                  {countdownLogModal.isManual
+                    ? `Minutes (1 – ${countdownLogModal.oldTotalMinutes}):`
+                    : 'Time to Log:'}
                 </span>
+                {countdownLogModal.isManual ? (
+                  <input
+                    type="number"
+                    min="1"
+                    max={countdownLogModal.oldTotalMinutes}
+                    step="1"
+                    autoFocus
+                    placeholder={`1–${countdownLogModal.oldTotalMinutes}`}
+                    value={countdownLogModal.loggedMinutes}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const parsed = Number(val);
+                      const valid = Number.isInteger(parsed) && parsed > 0 && parsed <= countdownLogModal.oldTotalMinutes;
+                      const nextTotal = valid ? countdownLogModal.oldTotalMinutes - parsed : countdownLogModal.oldTotalMinutes;
+                      setCountdownLogModal(prev => ({
+                        ...prev,
+                        loggedMinutes: val,
+                        newTotalMinutes: nextTotal,
+                        isFinishAll: valid && nextTotal <= 0
+                      }));
+                    }}
+                    className="w-20 text-center font-mono font-bold text-xs border border-blue-300 rounded-lg px-2 py-1 bg-white text-emerald-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                ) : (
+                  <span className="font-mono font-extrabold text-sm text-emerald-600">
+                    {countdownLogModal.loggedMinutes} minutes
+                  </span>
+                )}
               </div>
 
               <div className="flex items-center justify-between gap-2 text-xs">
@@ -4257,7 +4342,7 @@ function App() {
                   min="0"
                   max="1"
                   step="0.1"
-                  autoFocus
+                  autoFocus={!countdownLogModal.isManual}
                   onFocus={(e) => e.target.select()}
                   value={countdownLogModal.weight}
                   onChange={(e) => setCountdownLogModal(prev => ({ ...prev, weight: e.target.value }))}
@@ -4266,17 +4351,40 @@ function App() {
               </div>
             </div>
 
-            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 font-medium leading-relaxed">
-              {countdownLogModal.isFinishAll ? (
-                <span>
-                  Full time logged! This immediate action will be marked as <strong>Completed</strong>.
-                </span>
-              ) : (
-                <span>
-                  Timer limit will be permanently reduced from <strong>{countdownLogModal.oldTotalMinutes}m</strong> to <strong>{countdownLogModal.newTotalMinutes}m</strong>.
-                </span>
-              )}
-            </div>
+            {(() => {
+              const parsed = Number(countdownLogModal.loggedMinutes);
+              const isManualInvalid = countdownLogModal.isManual
+                && countdownLogModal.loggedMinutes !== ''
+                && (!Number.isInteger(parsed) || parsed <= 0 || parsed > countdownLogModal.oldTotalMinutes);
+
+              if (isManualInvalid) {
+                return (
+                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+                    Enter a whole number between <strong>1</strong> and <strong>{countdownLogModal.oldTotalMinutes}</strong> minutes.
+                  </div>
+                );
+              }
+              if (countdownLogModal.isManual && countdownLogModal.loggedMinutes === '') {
+                return (
+                  <div className="p-3 rounded-xl bg-gray-50 border border-gray-200 text-xs text-gray-600 font-medium">
+                    Enter minutes to subtract from your <strong>{countdownLogModal.oldTotalMinutes}m</strong> timer limit.
+                  </div>
+                );
+              }
+              return (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 font-medium leading-relaxed">
+                  {countdownLogModal.isFinishAll ? (
+                    <span>
+                      Full time logged! This immediate action will be marked as <strong>Completed</strong>.
+                    </span>
+                  ) : (
+                    <span>
+                      Timer limit will be permanently reduced from <strong>{countdownLogModal.oldTotalMinutes}m</strong> to <strong>{countdownLogModal.newTotalMinutes}m</strong>.
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="flex items-center space-x-2 pt-1">
               <button

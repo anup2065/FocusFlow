@@ -6,6 +6,8 @@ dist-ssr/
 # Ignore SQLite database files in the backend folder
 backend/*.db
 backend/*.db-journal
+backend/*.db-wal
+backend/*.db-shm
 
 # Logs
 *.log

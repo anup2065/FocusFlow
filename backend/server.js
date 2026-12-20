@@ -640,6 +640,18 @@ app.put('/api/tasks/:id/toggle', async (req, res) => {
     }
 });
 
+// Clear all completed tasks (keeps time_logs intact via ON DELETE SET NULL)
+app.delete('/api/tasks/completed', async (req, res) => {
+    try {
+        const result = await executeQuery(db =>
+            db.run('DELETE FROM tasks WHERE is_completed = 1')
+        );
+        res.json({ success: true, deletedCount: result.changes || 0 });
+    } catch (error) {
+        res.status(500).json({ error: "Failed to clear completed tasks" });
+    }
+});
+
 // Delete a task
 app.delete('/api/tasks/:id', async (req, res) => {
     const { id } = req.params;
@@ -728,6 +740,18 @@ app.post('/api/countdowns', async (req, res) => {
     } catch (error) {
         console.error("Immediate action save error:", error);
         res.status(500).json({ error: "Failed to save immediate action" });
+    }
+});
+
+// Clear all completed immediate actions (keeps time_logs intact)
+app.delete('/api/countdowns/completed', async (req, res) => {
+    try {
+        const result = await executeQuery(db =>
+            db.run('DELETE FROM countdown_timers WHERE is_completed = 1')
+        );
+        res.json({ success: true, deletedCount: result.changes || 0 });
+    } catch (error) {
+        res.status(500).json({ error: "Failed to clear completed immediate actions" });
     }
 });
 

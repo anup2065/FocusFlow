@@ -1412,6 +1412,7 @@ function App() {
   const [shortSessionModal, setShortSessionModal] = useState(null);
   const [saveConfirmModal, setSaveConfirmModal] = useState(null);
   const [resetConfirmModal, setResetConfirmModal] = useState(null);
+  const [clearCompletedModal, setClearCompletedModal] = useState(null);
   const accumulatedMsRef = useRef(0);
   const startTimestampRef = useRef(null);
   const activeTaskRef = useRef(null);
@@ -1610,7 +1611,7 @@ function App() {
     const handleKeyDown = (e) => {
       if (e.code !== 'Space') return;
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
-      if (shortSessionModal || saveConfirmModal || resetConfirmModal || countdownLogModal) return;
+      if (shortSessionModal || saveConfirmModal || resetConfirmModal || countdownLogModal || clearCompletedModal) return;
 
       // 1. If a countdown timer is running, pause it
       const runningCountdown = timersRef.current.find(t => t.mode !== 'stopwatch' && t.isRunning);
@@ -1640,7 +1641,7 @@ function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [timerCategory, activeTab, shortSessionModal, saveConfirmModal, resetConfirmModal, countdownLogModal]);
+  }, [timerCategory, activeTab, shortSessionModal, saveConfirmModal, resetConfirmModal, countdownLogModal, clearCompletedModal]);
 
   const syncTimerToBackend = async (catId, start, accumulatedMs, running, taskId = null, immediateId = null) => {
     const res = await fetch('http://localhost:5000/api/timer', {
@@ -2500,6 +2501,64 @@ function App() {
 
     return { remainingMins, completedMins };
   }, [countdownTimers]);
+
+  // Confirm handler to delete all completed items in Tasks or Immediate Action
+  const handleConfirmClearCompleted = useCallback(async () => {
+    if (!clearCompletedModal) return;
+
+    if (clearCompletedModal.section === 'tasks') {
+      try {
+        const res = await fetch('http://localhost:5000/api/tasks/completed', { method: 'DELETE' });
+        if (!res.ok) throw new Error('Failed to clear completed tasks');
+        setClearCompletedModal(null);
+        fetchAllData();
+      } catch (err) {
+        console.error('Error clearing completed tasks:', err);
+        alert('Unable to clear completed tasks. Please make sure the backend server is running.');
+      }
+      return;
+    }
+
+    // Immediate Action section (updates screen + localStorage immediately, then syncs SQLite)
+    const remainingActive = timersRef.current
+      .filter(t => !t.isCompleted)
+      .map((t, idx) => ({ ...t, order: idx }));
+
+    setCountdownTimers(remainingActive);
+    localStorage.setItem('focus_countdown_timers', JSON.stringify(remainingActive));
+    setClearCompletedModal(null);
+
+    try {
+      await fetch('http://localhost:5000/api/countdowns/completed', { method: 'DELETE' });
+      if (remainingActive.length > 0) {
+        await fetch('http://localhost:5000/api/countdowns/reorder', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            timerOrders: remainingActive.map((item, idx) => ({ id: item.id, position: idx }))
+          })
+        });
+      }
+    } catch (err) {
+      console.error('Error clearing completed immediate actions:', err);
+    }
+  }, [clearCompletedModal, fetchAllData]);
+
+  // Enter & Esc support for Clear Completed confirmation modal
+  useEffect(() => {
+    if (!clearCompletedModal) return;
+    const handleKey = (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handleConfirmClearCompleted();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        setClearCompletedModal(null);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [clearCompletedModal, handleConfirmClearCompleted]);
 
   const barData = useMemo(() => {
     const dateMap = {};
@@ -3452,9 +3511,25 @@ function App() {
                     <h3 className="text-base font-bold text-gray-800">Your Action Items</h3>
                     <p className="text-xs text-gray-400">Drag handle (⋮⋮) to reorder • Click edit (✏️) to rename task</p>
                   </div>
-                  <span className="text-xs font-bold bg-gray-100 text-gray-600 px-3 py-1 rounded-full">
-                    {tasks.filter(t => t.is_completed === 0).length} Pending
-                  </span>
+                  <div className="flex items-center space-x-2">
+                    {tasks.some(t => t.is_completed === 1) && (
+                      <button
+                        type="button"
+                        onClick={() => setClearCompletedModal({
+                          section: 'tasks',
+                          count: tasks.filter(t => t.is_completed === 1).length
+                        })}
+                        className="text-xs font-bold bg-red-50 hover:bg-red-100 text-red-600 px-3 py-1 rounded-full border border-red-200 flex items-center space-x-1 transition-all cursor-pointer"
+                        title="Delete all completed tasks"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Clear Completed ({tasks.filter(t => t.is_completed === 1).length})</span>
+                      </button>
+                    )}
+                    <span className="text-xs font-bold bg-gray-100 text-gray-600 px-3 py-1 rounded-full">
+                      {tasks.filter(t => t.is_completed === 0).length} Pending
+                    </span>
+                  </div>
                 </div>
 
                 {tasks.length > 0 ? (
@@ -3829,6 +3904,20 @@ function App() {
                         ) : (
                           <Copy className="w-4 h-4 text-gray-500" />
                         )}
+                      </button>
+                    )}
+                    {countdownTimers.some(t => t.isCompleted) && (
+                      <button
+                        type="button"
+                        onClick={() => setClearCompletedModal({
+                          section: 'immediate',
+                          count: countdownTimers.filter(t => t.isCompleted).length
+                        })}
+                        className="text-xs font-bold bg-red-50 hover:bg-red-100 text-red-600 px-3 py-1 rounded-full border border-red-200 flex items-center space-x-1 transition-all cursor-pointer"
+                        title="Delete all completed immediate actions"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Clear Completed ({countdownTimers.filter(t => t.isCompleted).length})</span>
                       </button>
                     )}
                     <span className="text-xs font-bold bg-amber-50 text-amber-700 px-3 py-1 rounded-full border border-amber-200">
@@ -4401,6 +4490,51 @@ function App() {
               >
                 <span>Confirm & Log</span>
                 <span className="text-[10px] font-mono bg-emerald-700/80 px-1.5 py-0.5 rounded text-white/90">↵ Enter</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CLEAR ALL COMPLETED CONFIRMATION MODAL */}
+      {clearCompletedModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full shadow-2xl border border-gray-100 space-y-4">
+            <div className="flex items-center space-x-3">
+              <div className="bg-red-50 p-2.5 rounded-xl shrink-0">
+                <Trash2 className="w-5 h-5 text-red-600" />
+              </div>
+              <div>
+                <h4 className="text-base font-bold text-gray-800">
+                  Clear Completed {clearCompletedModal.section === 'tasks' ? 'Tasks' : 'Actions'}
+                </h4>
+                <p className="text-xs text-gray-400">This action cannot be undone</p>
+              </div>
+            </div>
+
+            <p className="text-xs text-gray-600 leading-relaxed">
+              Permanently delete <strong className="text-gray-800 font-semibold">{clearCompletedModal.count} completed {clearCompletedModal.count === 1 ? 'item' : 'items'}</strong> from{' '}
+              <strong className="text-gray-800 font-semibold">
+                {clearCompletedModal.section === 'tasks' ? 'Tasks / To-Do' : 'Immediate Action'}
+              </strong>? Your logged time history, charts, and analytics will remain completely safe.
+            </p>
+
+            <div className="flex items-center space-x-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setClearCompletedModal(null)}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-gray-100 hover:bg-gray-200 text-xs font-semibold text-gray-700 transition-all cursor-pointer"
+              >
+                Cancel (Esc)
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={handleConfirmClearCompleted}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-red-600 hover:bg-red-700 text-xs font-semibold text-white transition-all shadow-sm cursor-pointer flex items-center justify-center space-x-1.5"
+              >
+                <span>Clear All</span>
+                <span className="text-[10px] font-mono bg-red-700/80 px-1.5 py-0.5 rounded text-white/90">↵ Enter</span>
               </button>
             </div>
           </div>

@@ -833,6 +833,7 @@ function App() {
   const [showPieDetails, setShowPieDetails] = useState(false);
   const [copiedProportion, setCopiedProportion] = useState(false);
   const [copiedImmediate, setCopiedImmediate] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
 
   // Fetch countdown timers from SQLite with Offline Fallback
   const fetchCountdownTimers = useCallback(async () => {
@@ -2502,6 +2503,85 @@ function App() {
     return { remainingMins, completedMins };
   }, [countdownTimers]);
 
+  // Combined copy button for the top date-range bar
+  // Includes Immediate Action queue ONLY when "Today" is selected
+  const handleCopyRangeSummary = useCallback(() => {
+    const now = new Date();
+    const timeNowStr = now.toLocaleTimeString(undefined, {
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+    const todayStr = formatLocalDate(now);
+    const isTodayRange = dateRange.startDate === todayStr && dateRange.endDate === todayStr;
+
+    const periodStr = dateRange.startDate === dateRange.endDate
+      ? dateRange.startDate
+      : `${dateRange.startDate} to ${dateRange.endDate}`;
+
+    const totalMins = pieData.reduce((acc, curr) => acc + curr.value, 0);
+
+    const lines = [
+      `FocusFlow Summary ${dateRangeLabel}`,
+      `Period: ${periodStr}`,
+      `Time: ${timeNowStr}`,
+      `Productivity Index: ${analytics.productivityRatio}%`,
+      '',
+      `Proportion Distribution ${dateRangeLabel}`,
+      `Total Time: ${formatTotalTime(totalMins)} (${totalMins}m)`,
+      ...(pieData.length > 0
+        ? pieData.map(entry => {
+            const wt = entry.isRest ? 'Rest' : `${entry.avgWeight}x weight`;
+            return `• ${entry.name}: ${formatTotalTime(entry.value)} (${entry.percentage}%) | ${wt}`;
+          })
+        : ['(No logs recorded)'])
+    ];
+
+    if (isTodayRange) {
+      const allItems = timersRef.current || [];
+      const remainingItems = allItems.filter(t => !t.isCompleted);
+      const completedItems = allItems.filter(t => t.isCompleted);
+
+      const formatItemLine = (t, prefix) => {
+        const catObj = categories.find(c => String(c.id) === String(t.categoryId));
+        const catName = catObj?.name || t.categoryName || 'Uncategorized';
+        const wt = `${Number(t.weight ?? 1.0).toFixed(1)}x`;
+        const spent = `${formatTotalTime(t.totalMinutesSpent || 0)} spent`;
+
+        if (t.mode === 'stopwatch') {
+          return `${prefix} ${t.title} | ${catName} (${wt}) | Stopwatch | ${spent}`;
+        }
+
+        const limitMins = Math.round((t.totalSeconds || 0) / 60);
+        if (t.isCompleted) {
+          return `${prefix} ${t.title} | ${catName} (${wt}) | Countdown (Limit: ${limitMins}m) | ${spent}`;
+        }
+
+        const liveRem = t.isRunning && t.endTime
+          ? Math.max(0, Math.ceil((t.endTime - now.getTime()) / 1000))
+          : (t.remainingSeconds ?? 0);
+        return `${prefix} ${t.title} | ${catName} (${wt}) | Countdown: ${formatTimer(liveRem)} left (Limit: ${limitMins}m) | ${spent}`;
+      };
+
+      lines.push(
+        '',
+        'Immediate Action Queue',
+        `Work Remaining: ${immediateStats.remainingMins} min | Work Completed: ${immediateStats.completedMins} min`,
+        `Remaining: ${remainingItems.length} | Completed: ${completedItems.length}`,
+        '',
+        '[Remaining]',
+        ...(remainingItems.length > 0 ? remainingItems.map(t => formatItemLine(t, '•')) : ['(None)']),
+        '',
+        '[Completed]',
+        ...(completedItems.length > 0 ? completedItems.map(t => formatItemLine(t, '✓')) : ['(None)'])
+      );
+    }
+
+    navigator.clipboard.writeText(lines.join('\n')).then(() => {
+      setCopiedSummary(true);
+      setTimeout(() => setCopiedSummary(false), 2000);
+    }).catch(() => {});
+  }, [pieData, dateRange, dateRangeLabel, analytics.productivityRatio, categories, immediateStats]);
+
   // Confirm handler to delete all completed items in Tasks or Immediate Action
   const handleConfirmClearCompleted = useCallback(async () => {
     if (!clearCompletedModal) return;
@@ -2801,6 +2881,22 @@ function App() {
               onChange={(e) => setDateRange(prev => ({ ...prev, endDate: e.target.value }))}
               className="text-xs border rounded-lg p-1.5 bg-white font-medium text-gray-700 focus:outline-none focus:ring-1 focus:ring-blue-500"
             />
+            <button
+              type="button"
+              onClick={handleCopyRangeSummary}
+              className="p-1.5 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-gray-600 hover:text-gray-900 transition-all cursor-pointer"
+              title={
+                dateRange.startDate === getDaysAgoDate(0) && dateRange.endDate === getDaysAgoDate(0)
+                  ? "Copy Today's summary (Productivity, Distribution & Immediate Actions)"
+                  : "Copy range summary (Productivity & Distribution)"
+              }
+            >
+              {copiedSummary ? (
+                <Check className="w-4 h-4 text-emerald-600" />
+              ) : (
+                <Copy className="w-4 h-4 text-gray-500" />
+              )}
+            </button>
           </div>
         </header>
 

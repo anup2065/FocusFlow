@@ -789,19 +789,27 @@ function App() {
           return parsed.map((t, idx) => {
             const totalSecs = t.totalSeconds ?? t.total_seconds ?? 1500;
             const isSw = t.mode === 'stopwatch' || totalSecs <= 0;
+            const isDone = Boolean(t.isCompleted || t.is_completed);
+            const keepRunning = !isSw && !isDone && Boolean(t.isRunning) && Number.isFinite(t.endTime);
+            const keepRinging = !isSw && !isDone && Boolean(t.isRinging);
+
             return {
               id: String(t.id),
               title: t.title,
               mode: isSw ? 'stopwatch' : 'countdown',
               categoryId: t.categoryId || t.category_id || null,
+              categoryName: t.categoryName || t.category_name || null,
+              categoryColor: t.categoryColor || t.category_color || null,
               weight: t.weight !== undefined && t.weight !== null ? Number(t.weight) : 1.0,
               totalSeconds: isSw ? 0 : totalSecs,
-              remainingSeconds: isSw ? 0 : (t.remainingSeconds ?? t.remaining_seconds ?? 1500),
+              remainingSeconds: isSw ? 0 : (keepRinging ? 0 : (t.remainingSeconds ?? t.remaining_seconds ?? 1500)),
               totalMinutesSpent: t.totalMinutesSpent ?? t.total_minutes_spent ?? 0,
-              isCompleted: Boolean(t.isCompleted || t.is_completed),
+              isCompleted: isDone,
               order: Number.isFinite(t.order) ? t.order : (t.position || idx),
-              isRunning: false,
-              isRinging: false
+              isRunning: keepRunning,
+              endTime: keepRunning ? t.endTime : null,
+              isRinging: keepRinging,
+              ringStartTime: keepRinging ? (t.ringStartTime || Date.now()) : null
             };
           });
         }
@@ -849,9 +857,16 @@ function App() {
           const formatted = data.map(t => {
             const local = localMap.get(String(t.id));
             const isStopwatchItem = t.mode === 'stopwatch' || t.total_seconds <= 0 || local?.mode === 'stopwatch';
+            const isDone = Boolean(t.is_completed);
+            const sameLimit = local && local.totalSeconds === t.total_seconds;
+            const keepRunning = !isStopwatchItem && !isDone && sameLimit && Boolean(local.isRunning) && Number.isFinite(local.endTime);
+            const keepRinging = !isStopwatchItem && !isDone && sameLimit && Boolean(local.isRinging);
+
             const rem = isStopwatchItem
               ? 0
-              : (local && Number.isFinite(local.remainingSeconds) && local.totalSeconds === t.total_seconds)
+              : keepRinging
+              ? 0
+              : (sameLimit && Number.isFinite(local.remainingSeconds))
               ? local.remainingSeconds
               : t.remaining_seconds;
 
@@ -866,20 +881,22 @@ function App() {
               totalSeconds: isStopwatchItem ? 0 : t.total_seconds,
               remainingSeconds: rem,
               totalMinutesSpent: Number(t.total_minutes_spent || 0),
-              isCompleted: Boolean(t.is_completed),
+              isCompleted: isDone,
               order: t.position,
-              isRunning: false,
-              isRinging: false
+              isRunning: keepRunning,
+              endTime: keepRunning ? local.endTime : null,
+              isRinging: keepRinging,
+              ringStartTime: keepRinging ? (local.ringStartTime || Date.now()) : null
             };
           });
 
           setCountdownTimers(formatted);
           localStorage.setItem('focus_countdown_timers', JSON.stringify(formatted));
 
-          // Sync any updated remaining time or auto-healed mode back to SQLite
+          // Sync any paused remaining time or auto-healed mode back to SQLite
           formatted.forEach(t => {
             const dbRow = data.find(d => String(d.id) === t.id);
-            if (dbRow && (dbRow.remaining_seconds !== t.remainingSeconds || dbRow.mode !== t.mode)) {
+            if (dbRow && !t.isRunning && !t.isRinging && (dbRow.remaining_seconds !== t.remainingSeconds || dbRow.mode !== t.mode)) {
               fetch('http://localhost:5000/api/countdowns', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -1157,31 +1174,6 @@ function App() {
     }
   };
 
-  // Save running countdown progress if the window or app is closed while running
-  useEffect(() => {
-    const handleSaveOnClose = () => {
-      const current = timersRef.current;
-      const anyRunning = current.some(t => t.isRunning && t.endTime);
-      if (anyRunning) {
-        const now = Date.now();
-        const updated = current.map(t => {
-          if (t.isRunning && t.endTime) {
-            const rem = Math.max(0, Math.ceil((t.endTime - now) / 1000));
-            return { ...t, remainingSeconds: rem, isRunning: false, endTime: null };
-          }
-          return t;
-        });
-        localStorage.setItem('focus_countdown_timers', JSON.stringify(updated));
-      }
-    };
-
-    window.addEventListener('beforeunload', handleSaveOnClose);
-    window.addEventListener('pagehide', handleSaveOnClose);
-    return () => {
-      window.removeEventListener('beforeunload', handleSaveOnClose);
-      window.removeEventListener('pagehide', handleSaveOnClose);
-    };
-  }, []);
 
   // Safe Reset Request with in-app confirmation
   const requestResetCountdown = (timer) => {

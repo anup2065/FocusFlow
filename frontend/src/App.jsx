@@ -321,16 +321,21 @@ function CountdownCardItem({
     return () => clearInterval(interval);
   }, [isStopwatch, timer.isRunning, timer.endTime]);
 
-  const currentRem = !isStopwatch && timer.isRunning && timer.endTime
-    ? Math.max(0, Math.ceil((timer.endTime - now) / 1000))
+  const rawRem = !isStopwatch && timer.isRunning && timer.endTime
+    ? Math.ceil((timer.endTime - now) / 1000)
     : timer.remainingSeconds;
+
+  const isOvertime = !isStopwatch && (rawRem < 0 || (rawRem === 0 && timer.isRunning && timer.endTime && timer.endTime <= now));
+  const currentRem = isOvertime ? 0 : Math.max(0, rawRem);
+  const overtimeSecs = isOvertime ? Math.abs(rawRem) : 0;
 
   const progressPct = !isStopwatch && timer.totalSeconds > 0
     ? Math.min(100, Math.max(0, ((timer.totalSeconds - currentRem) / timer.totalSeconds) * 100))
     : 0;
 
-  const hasElapsed = !isStopwatch && (timer.isRunning || currentRem < timer.totalSeconds);
-  const fullLimitMins = Math.max(1, Math.round(timer.totalSeconds / 60));
+  const hasElapsed = !isStopwatch && (timer.isRunning || currentRem < timer.totalSeconds || isOvertime);
+  const totalElapsedNow = isOvertime ? timer.totalSeconds + overtimeSecs : Math.max(0, timer.totalSeconds - currentRem);
+  const fullLimitMins = Math.max(1, Math.round(totalElapsedNow / 60));
 
   const catObj = categories.find(c => String(c.id) === String(timer.categoryId));
   const catName = catObj?.name || timer.categoryName || 'Uncategorized';
@@ -559,13 +564,27 @@ function CountdownCardItem({
           </div>
         </div>
 
-        {/* CLOCK DISPLAY */}
+        {/* CLOCK DISPLAY (Shows live Overtime stopwatch during & after 2-min beep) */}
         {!isStopwatch && (
           <div className="text-center px-3 shrink-0">
             {timer.isRinging ? (
-              <div className="flex items-center space-x-2">
-                <Bell className="w-5 h-5 text-white animate-bounce" />
-                <span className="text-xl font-extrabold uppercase tracking-tight">TIME'S UP!</span>
+              <div className="flex flex-col items-center">
+                <div className="flex items-center space-x-1.5">
+                  <Bell className="w-4 h-4 text-white animate-bounce" />
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-red-100">TIME'S UP!</span>
+                </div>
+                <span className="font-mono text-2xl font-extrabold tracking-wider text-white">
+                  +{formatTimer(overtimeSecs)}
+                </span>
+              </div>
+            ) : isOvertime ? (
+              <div className="flex flex-col items-center">
+                <span className="font-mono text-3xl font-extrabold tracking-wider text-red-600">
+                  +{formatTimer(overtimeSecs)}
+                </span>
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-red-500 bg-red-50 px-2 py-0.5 rounded-full mt-0.5">
+                  Overtime
+                </span>
               </div>
             ) : (
               <span
@@ -632,7 +651,7 @@ function CountdownCardItem({
           ) : timer.isRinging ? (
             <div className="flex items-center space-x-2">
               <button
-                onClick={() => onStopAndLog(0)}
+                onClick={() => onStopAndLog(rawRem)}
                 className="bg-white text-emerald-700 hover:bg-emerald-50 py-2 px-3.5 rounded-xl font-extrabold text-xs uppercase tracking-wider flex items-center space-x-1.5 transition-all shadow cursor-pointer"
                 title="Stop alarm and log completed time (Press Enter)"
               >
@@ -666,7 +685,7 @@ function CountdownCardItem({
 
               {!timer.isCompleted && hasElapsed && (
                 <button
-                  onClick={() => onStopAndLog(currentRem)}
+                  onClick={() => onStopAndLog(rawRem)}
                   className="bg-blue-600 hover:bg-blue-700 text-white py-2 px-3 rounded-xl text-xs font-bold flex items-center space-x-1 transition-all shadow-sm cursor-pointer"
                   title="Log elapsed time and shrink remaining limit"
                 >
@@ -791,7 +810,9 @@ function App() {
             const isSw = t.mode === 'stopwatch' || totalSecs <= 0;
             const isDone = Boolean(t.isCompleted || t.is_completed);
             const keepRunning = !isSw && !isDone && Boolean(t.isRunning) && Number.isFinite(t.endTime);
-            const keepRinging = !isSw && !isDone && Boolean(t.isRinging);
+            const expiredWhileClosed = keepRunning && t.endTime <= Date.now();
+            const savedAlarmDone = Boolean(t.alarmDone);
+            const shouldRing = !isSw && !isDone && !savedAlarmDone && (Boolean(t.isRinging) || expiredWhileClosed);
 
             return {
               id: String(t.id),
@@ -802,14 +823,15 @@ function App() {
               categoryColor: t.categoryColor || t.category_color || null,
               weight: t.weight !== undefined && t.weight !== null ? Number(t.weight) : 1.0,
               totalSeconds: isSw ? 0 : totalSecs,
-              remainingSeconds: isSw ? 0 : (keepRinging ? 0 : (t.remainingSeconds ?? t.remaining_seconds ?? 1500)),
+              remainingSeconds: isSw ? 0 : (expiredWhileClosed ? 0 : (t.remainingSeconds ?? t.remaining_seconds ?? 1500)),
               totalMinutesSpent: t.totalMinutesSpent ?? t.total_minutes_spent ?? 0,
               isCompleted: isDone,
               order: Number.isFinite(t.order) ? t.order : (t.position || idx),
               isRunning: keepRunning,
               endTime: keepRunning ? t.endTime : null,
-              isRinging: keepRinging,
-              ringStartTime: keepRinging ? (t.ringStartTime || Date.now()) : null
+              isRinging: shouldRing,
+              ringStartTime: shouldRing ? Date.now() : null,
+              alarmDone: savedAlarmDone
             };
           });
         }
@@ -860,11 +882,13 @@ function App() {
             const isDone = Boolean(t.is_completed);
             const sameLimit = local && local.totalSeconds === t.total_seconds;
             const keepRunning = !isStopwatchItem && !isDone && sameLimit && Boolean(local.isRunning) && Number.isFinite(local.endTime);
-            const keepRinging = !isStopwatchItem && !isDone && sameLimit && Boolean(local.isRinging);
+            const expiredWhileClosed = keepRunning && local.endTime <= Date.now();
+            const savedAlarmDone = sameLimit ? Boolean(local.alarmDone) : false;
+            const shouldRing = !isStopwatchItem && !isDone && !savedAlarmDone && (Boolean(local?.isRinging) || expiredWhileClosed);
 
             const rem = isStopwatchItem
               ? 0
-              : keepRinging
+              : expiredWhileClosed
               ? 0
               : (sameLimit && Number.isFinite(local.remainingSeconds))
               ? local.remainingSeconds
@@ -885,8 +909,9 @@ function App() {
               order: t.position,
               isRunning: keepRunning,
               endTime: keepRunning ? local.endTime : null,
-              isRinging: keepRinging,
-              ringStartTime: keepRinging ? (local.ringStartTime || Date.now()) : null
+              isRinging: shouldRing,
+              ringStartTime: shouldRing ? (local?.isRinging && local?.ringStartTime ? local.ringStartTime : Date.now()) : null,
+              alarmDone: savedAlarmDone
             };
           });
 
@@ -986,8 +1011,10 @@ function App() {
       const currentTimers = timersRef.current;
       const anyRinging = currentTimers.some(t => t.isRinging);
 
-      // 1. Check if any running timer reached 0
-      const expiredTimer = currentTimers.find(t => t.isRunning && t.endTime && t.endTime <= now);
+      // 1. Trigger 2-min alarm once when a running countdown reaches 0 (keeps running into overtime!)
+      const expiredTimer = currentTimers.find(
+        t => t.mode !== 'stopwatch' && t.isRunning && t.endTime && t.endTime <= now && !t.isRinging && !t.alarmDone
+      );
       if (expiredTimer) {
         playDigitalAlarmBeep();
         triggerDesktopNotification(expiredTimer.title);
@@ -995,20 +1022,23 @@ function App() {
         setCountdownTimers(prev => prev.map(t => t.id === expiredTimer.id ? {
           ...t,
           remainingSeconds: 0,
-          endTime: null,
-          isRunning: false,
           isRinging: true,
-          ringStartTime: now
+          ringStartTime: now,
+          alarmDone: false
         } : t));
         return;
       }
 
-      // 2. Play ongoing beep if an alarm is ringing, auto-mute after 120s
+      // 2. Play beep for 2 minutes, then auto-mute while overtime stopwatch keeps running
       if (anyRinging) {
         playDigitalAlarmBeep();
         const shouldMute = currentTimers.some(t => t.isRinging && (now - (t.ringStartTime || now)) >= 120000);
         if (shouldMute) {
-          setCountdownTimers(prev => prev.map(t => (t.isRinging && (now - (t.ringStartTime || now)) >= 120000) ? { ...t, isRinging: false } : t));
+          setCountdownTimers(prev => prev.map(t =>
+            (t.isRinging && (now - (t.ringStartTime || now)) >= 120000)
+              ? { ...t, isRinging: false, alarmDone: true }
+              : t
+          ));
         }
         document.title = document.title.startsWith('⏰') ? 'FocusFlow' : "⏰ TIME'S UP! - FocusFlow";
       } else if (document.title !== 'FocusFlow') {
@@ -1274,19 +1304,34 @@ function App() {
       if ('Notification' in window && Notification.permission === 'default') {
         Notification.requestPermission().catch(() => {});
       }
-      const rem = target.remainingSeconds <= 0 ? target.totalSeconds : target.remainingSeconds;
+      const rem = target.remainingSeconds === 0 ? target.totalSeconds : target.remainingSeconds;
       const targetEnd = Date.now() + (rem * 1000);
       setCountdownTimers(prev =>
-        prev.map(t => t.id === id ? { ...t, remainingSeconds: rem, endTime: targetEnd, isRunning: true, isRinging: false } : t)
+        prev.map(t => t.id === id ? {
+          ...t,
+          remainingSeconds: rem,
+          endTime: targetEnd,
+          isRunning: true,
+          isRinging: false,
+          ringStartTime: null,
+          alarmDone: rem > 0 ? false : Boolean(t.alarmDone)
+        } : t)
       );
     } else {
       const now = Date.now();
       updatedRemaining = target.endTime
-        ? Math.max(0, Math.ceil((target.endTime - now) / 1000))
+        ? Math.ceil((target.endTime - now) / 1000)
         : target.remainingSeconds;
 
       setCountdownTimers(prev =>
-        prev.map(t => t.id === id ? { ...t, remainingSeconds: updatedRemaining, endTime: null, isRunning: false, isRinging: false } : t)
+        prev.map(t => t.id === id ? {
+          ...t,
+          remainingSeconds: updatedRemaining,
+          endTime: null,
+          isRunning: false,
+          isRinging: false,
+          alarmDone: updatedRemaining <= 0 ? true : Boolean(t.alarmDone)
+        } : t)
       );
 
       try {
@@ -1318,7 +1363,9 @@ function App() {
         remainingSeconds: t.totalSeconds,
         endTime: null,
         isRunning: false,
-        isRinging: false
+        isRinging: false,
+        ringStartTime: null,
+        alarmDone: false
       } : t)
     );
 
@@ -1345,7 +1392,7 @@ function App() {
 
   const stopCountdownAlarm = (id) => {
     setCountdownTimers(prev =>
-      prev.map(t => t.id === id ? { ...t, isRinging: false } : t)
+      prev.map(t => t.id === id ? { ...t, isRinging: false, alarmDone: true } : t)
     );
   };
 
@@ -2106,7 +2153,9 @@ function App() {
   // Stop & Log Elapsed Countdown Time (Discards < 30s cleanly; subtracts whole minutes)
   const stopAndLogCountdown = useCallback(async (timer, currentRemSnapshot) => {
     const remaining = Number.isFinite(currentRemSnapshot) ? currentRemSnapshot : timer.remainingSeconds;
-    const elapsedSeconds = Math.max(0, timer.totalSeconds - remaining);
+    const elapsedSeconds = remaining < 0
+      ? timer.totalSeconds + Math.abs(remaining)
+      : Math.max(0, timer.totalSeconds - remaining);
 
     // Smoothly discard if less than 30 seconds elapsed (zero backend errors)
     if (elapsedSeconds < 30) {
@@ -2211,8 +2260,12 @@ function App() {
     const weightNum = Number(countdownLogModal.weight);
     const loggedMins = Number(countdownLogModal.loggedMinutes);
 
-    if (!Number.isInteger(loggedMins) || loggedMins <= 0 || loggedMins > countdownLogModal.oldTotalMinutes) {
+    if (countdownLogModal.isManual && (!Number.isInteger(loggedMins) || loggedMins <= 0 || loggedMins > countdownLogModal.oldTotalMinutes)) {
       alert(`Please enter a whole number of minutes between 1 and ${countdownLogModal.oldTotalMinutes}.`);
+      return;
+    }
+    if (!Number.isInteger(loggedMins) || loggedMins <= 0) {
+      alert('Please enter a valid number of minutes.');
       return;
     }
     if (!Number.isInteger(catIdNum) || catIdNum <= 0) {
@@ -2256,6 +2309,8 @@ function App() {
           isCompleted: isDone,
           isRunning: false,
           isRinging: false,
+          ringStartTime: null,
+          alarmDone: false,
           endTime: null
         };
 
@@ -2344,7 +2399,10 @@ function App() {
         const ringingTimer = timersRef.current.find(t => t.isRinging);
         if (ringingTimer) {
           e.preventDefault();
-          stopAndLogCountdown(ringingTimer, 0);
+          const liveRawRem = ringingTimer.isRunning && ringingTimer.endTime
+            ? Math.ceil((ringingTimer.endTime - Date.now()) / 1000)
+            : ringingTimer.remainingSeconds;
+          stopAndLogCountdown(ringingTimer, liveRawRem);
         }
       }
     };

@@ -1486,7 +1486,7 @@ function App() {
   const [missingDays, setMissingDays] = useState([]);
   const [skippedDays, setSkippedDays] = useState([]);
   const [dateRange, setDateRange] = useState({
-    startDate: getDaysAgoDate(6),
+    startDate: getDaysAgoDate(0),
     endDate: getDaysAgoDate(0)
   });
 
